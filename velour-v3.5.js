@@ -469,7 +469,7 @@ ${isContinue && historyTail() ? `\n[장기 연속성 보강 — 최근 이야기
 
    Features
    - 4,000+ longform / 2,500~3,500 normal
-   - Gemini 3.7 Flash / 3.6 Flash / 3.1 Pro Preview
+   - Saved Gemini model selection and custom model IDs
    - Thinking MEDIUM / HIGH selectable (default HIGH)
    - maxOutputTokens 16384 to leave room for thinking + 4K prose
    - Legacy Gemini 3.x sampling parameters stripped
@@ -488,13 +488,18 @@ ${isContinue && historyTail() ? `\n[장기 연속성 보강 — 최근 이야기
 
   const DEFAULT_LENGTH = 'long4000';
   const DEFAULT_THINKING = 'high';
-  const DEFAULT_MODEL = 'gemini-3.7-flash';
-
+  const DEFAULT_MODEL = 'gemini-3.8-flash';
   const MODELS = [
-    ['gemini-3.7-flash', '⚡ Gemini 3.7 Flash · 최신 / 빠름 / 추천'],
-    ['gemini-3.6-flash', '⚡ Gemini 3.6 Flash · 빠름 / 안정'],
-    ['gemini-3.1-pro-preview', '🧠 Gemini 3.1 Pro Preview · 고밀도 서사']
+    ['gemini-3.8-flash', 'Gemini 3.8 Flash'],
+    ['gemini-3.6-flash', 'Gemini 3.6 Flash'],
+    ['gemini-3.5-flash-lite', 'Gemini 3.5 Flash-Lite'],
+    ['gemini-3.1-pro-preview', 'Gemini 3.1 Pro Preview'],
+    ['gemini-4-carbon', 'Gemini 4 Carbon'],
+    ['gemini-4-neon', 'Gemini 4 Neon'],
+    ['gemini-4-hydrogen', 'Gemini 4 Hydrogen'],
+    ['gemini-3.7-flash', 'Gemini 3.7 Flash → 3.8']
   ];
+  const validModel = id => /^gemini-[a-z0-9][a-z0-9._-]{0,110}$/.test(id);
 
   function safeGet(key, fallback) {
     try {
@@ -522,11 +527,15 @@ ${isContinue && historyTail() ? `\n[장기 연속성 보강 — 최근 이야기
 
   function getModel() {
     const v = safeGet(MODEL_KEY, DEFAULT_MODEL);
-    return MODELS.some(([id]) => id === v) ? v : DEFAULT_MODEL;
+    return validModel(v) ? v : DEFAULT_MODEL;
   }
 
   function modelLabel(id = getModel()) {
     return (MODELS.find(([mid]) => mid === id) || [id, id])[1];
+  }
+
+  function currentThinkingLabel() {
+    return MODELS.some(([id])=>id===getModel()) ? thinkingLabel() : '모델 기본 추론';
   }
 
   function thinkingLabel() {
@@ -607,59 +616,86 @@ ${isContinue && historyTail() ? `\n[장기 연속성 보강 — 최근 이야기
   function installModelUI() {
     const select = document.getElementById('modelSelect');
     if (!select) return;
+    const modal = document.getElementById('settingsModal');
+    const keyField = document.getElementById('apiKeyInput');
+    const style = document.createElement('style');
+    style.textContent = `
+      #settingsModal .modal-box{max-height:90dvh;overflow:auto;overscroll-behavior:contain}
+      #settingsModal input,#settingsModal select{font-size:16px;min-width:0;width:100%}
+      #settingsModal label{display:block;margin-bottom:6px}
+      #modelHint,#modelReport{font-size:12px;color:#cebcc6;line-height:1.65;overflow-wrap:anywhere}
+      #modelHint{margin:8px 0}
+      #modelStats{margin-top:16px;color:#f6d397;font-size:12px}
+      #modelStats summary{cursor:pointer;padding:6px 0}
+      #modelReport{white-space:pre-line}
+      #velourModelButton{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;margin:8px 0 12px;
+        padding:13px 15px;border:1px solid #59412e;border-radius:14px;background:#221019;color:#ffe2af;
+        font-size:13px;text-align:left;overflow-wrap:anywhere;cursor:pointer}
+      #velourModelButton span:last-child{flex:none;color:#efbf73;font-size:12px}
+    `;
+    document.head.appendChild(style);
+    const badge = document.createElement('button');
+    badge.id = 'velourModelButton';
+    badge.type = 'button';
+    badge.innerHTML = '<span></span><span>모델 변경 ›</span>';
+    badge.onclick = () => window.openSettings();
+    document.getElementById('btnGen')?.before(badge);
 
-    select.innerHTML = MODELS.map(
-      ([id, label]) => `<option value="${id}">${label}</option>`
-    ).join('');
-
-    select.value = getModel();
-
-    // Original page resets model to 3.6 Flash whenever settings opens.
-    // Run original open function first, then restore our saved choice.
-    if (!window.__VELOUR_V35_OPEN_SETTINGS_PATCH__) {
-      window.__VELOUR_V35_OPEN_SETTINGS_PATCH__ = true;
-      const originalOpen = window.openSettings;
-
-      if (typeof originalOpen === 'function') {
-        window.openSettings = function() {
-          originalOpen();
-          const current = document.getElementById('modelSelect');
-          if (current) current.value = getModel();
-        };
+    select.replaceChildren(...MODELS.map(([id, label]) => new Option(label, id)), new Option('모델 ID 직접 입력', 'custom'));
+    select.setAttribute('aria-label','생성 모델');
+    select.insertAdjacentHTML('afterend', `
+      <input id="customModelId" hidden placeholder="gemini-…" aria-label="Gemini 모델 ID"
+        maxlength="120" autocapitalize="off" spellcheck="false" autocomplete="off" style="margin-top:8px">
+      <div id="modelHint" role="status"></div>`);
+    modal.querySelector('.modal-box').insertAdjacentHTML('beforeend', `
+      <details id="modelStats"><summary>모델별 생성 기록</summary><div id="modelReport"></div></details>`);
+    const custom = document.getElementById('customModelId');
+    const hint = document.getElementById('modelHint');
+    function describe() {
+      custom.hidden = select.value !== 'custom';
+      custom.style.display = custom.hidden ? 'none' : 'block';
+      hint.textContent = select.value === 'gemini-3.7-flash'
+        ? 'Google이 3.7 요청을 3.8 Flash로 자동 연결합니다.'
+        : !custom.hidden ? 'generateContent를 지원하는 Gemini 텍스트 모델 ID를 입력하세요. URL은 사용할 수 없어요.'
+        : '저장 후 다음 생성부터 적용됩니다. 모델별 요금과 이용 가능 여부는 계정에 따라 달라요.';
+    }
+    select.onchange = describe;
+    function restore() {
+      const saved = getModel();
+      select.value = MODELS.some(([id]) => id === saved) ? saved : 'custom';
+      custom.value = select.value === 'custom' ? saved : '';
+      describe();
+      badge.firstChild.textContent = modelLabel(saved);
+      badge.title = saved;
+    }
+    restore();
+    window.openSettings = () => {
+      document.getElementById('modelStats').open = false;
+      restore();
+      keyField.value = safeGet('VELOUR_API_KEY','');
+      modal.classList.add('show');
+    };
+    window.saveSettings = () => {
+      const id = select.value === 'custom' ? custom.value.trim().replace(/^models\//,'') : select.value;
+      if (!validModel(id)) {
+        hint.textContent = '모델 ID를 확인해 주세요. 예시 · gemini-3.8-flash';
+        custom.focus();
+        return;
       }
-    }
-
-    // Replace original hard-coded saveSettings so selected model persists.
-    if (!window.__VELOUR_V35_SAVE_SETTINGS_PATCH__) {
-      window.__VELOUR_V35_SAVE_SETTINGS_PATCH__ = true;
-
-      window.saveSettings = function() {
-        const key = document.getElementById('apiKeyInput')?.value?.trim() || '';
-
-        if (!key) {
-          return alert('API Key를 입력해주세요.');
-        }
-
-        const selected =
-          document.getElementById('modelSelect')?.value || DEFAULT_MODEL;
-
-        localStorage.setItem('VELOUR_API_KEY', key);
-        safeSet(MODEL_KEY, selected);
-
-        document.getElementById('settingsModal')?.classList.remove('show');
-        updateStatus();
-
-        alert(
-          `✨ API 설정 저장 완료\n` +
-          `모델: ${modelLabel(selected)}\n` +
-          `추론: ${thinkingLabel()}`
-        );
-      };
-    }
-
-    select.addEventListener('change', () => {
-      safeSet(MODEL_KEY, select.value);
+      try {
+        const key = keyField.value.trim();
+        if (key) localStorage.setItem('VELOUR_API_KEY',key);
+        localStorage.setItem(MODEL_KEY,id);
+      } catch {
+        hint.textContent = '이 기기에 저장할 수 없어요. 브라우저 저장 공간을 확인해 주세요.';
+        return;
+      }
+      restore();
       updateStatus();
+      window.closeSettings();
+    };
+    window.addEventListener('storage', ev => {
+      if (ev.key === MODEL_KEY && !modal.classList.contains('show')) { restore(); updateStatus(); }
     });
   }
 
@@ -671,7 +707,7 @@ ${isContinue && historyTail() ? `\n[장기 연속성 보강 — 최근 이야기
       `<b>OUTPUT</b>` +
       ` · ${lengthLabel()}` +
       ` · ${modelLabel()}` +
-      ` · ${thinkingLabel()}` +
+      ` · ${currentThinkingLabel()}` +
       ` · Output cap 16,384`;
   }
 
@@ -741,81 +777,15 @@ ${longformDirective()}
     };
   }
 
-  function installGeminiRequestPatch() {
-    if (window.__VELOUR_V35_FETCH_PATCH__) return;
-    window.__VELOUR_V35_FETCH_PATCH__ = true;
-
-    const nativeFetch = window.fetch.bind(window);
-
-    window.fetch = async function(input, init) {
-      let nextInput = input;
-      let nextInit = init;
-
-      try {
-        const url =
-          typeof input === 'string'
-            ? input
-            : (input?.url || '');
-
-        const isGemini =
-          /generativelanguage\.googleapis\.com\/.*:generateContent/i.test(url);
-
-        const isPost =
-          String(init?.method || 'GET').toUpperCase() === 'POST';
-
-        if (isGemini && isPost && typeof init?.body === 'string') {
-          const selectedModel = getModel();
-          const thinkingLevel = getThinkingLevel();
-
-          const patchedUrl = url.replace(
-            /\/v1beta\/models\/[^/:]+:generateContent/i,
-            `/v1beta/models/${selectedModel}:generateContent`
-          );
-
-          const payload = JSON.parse(init.body);
-
-          payload.generationConfig = Object.assign(
-            {},
-            payload.generationConfig || {}
-          );
-
-          // Cap only. Unused capacity is not billed.
-          // 16K leaves comfortable room for HIGH thinking + 4K~5.5K Korean prose.
-          payload.generationConfig.maxOutputTokens = 16384;
-
-          // Gemini 3.x migration guidance: remove legacy sampling knobs.
-          delete payload.generationConfig.temperature;
-          delete payload.generationConfig.topP;
-          delete payload.generationConfig.topK;
-          delete payload.generationConfig.top_p;
-          delete payload.generationConfig.top_k;
-
-          payload.generationConfig.thinkingConfig = Object.assign(
-            {},
-            payload.generationConfig.thinkingConfig || {},
-            { thinkingLevel }
-          );
-
-          nextInit = Object.assign({}, init, {
-            body: JSON.stringify(payload)
-          });
-
-          if (typeof input === 'string') {
-            nextInput = patchedUrl;
-          } else {
-            nextInput = new Request(patchedUrl, input);
-          }
-        }
-      } catch (err) {
-        console.warn(
-          '[VELOUR V3.5] Gemini request patch failed; using original request.',
-          err
-        );
-      }
-
-      return nativeFetch(nextInput, nextInit);
-    };
-  }
+  // Construct the final request before diagnostics. No second fetch wrapper.
+  window.velourGeminiConfig = () => {
+    const model = getModel();
+    const generationConfig = { maxOutputTokens: 16384 };
+    if (MODELS.some(([id]) => id === model)) {
+      generationConfig.thinkingConfig = { thinkingLevel: getThinkingLevel() };
+    }
+    return {model, generationConfig};
+  };
 
   function installCharCounter() {
     const novel = document.getElementById('novelText');
@@ -857,8 +827,8 @@ ${longformDirective()}
     counter.style.color = ok ? '#bca7b2' : '#ffd08a';
 
     counter.textContent = ok
-      ? `본문 ${count.toLocaleString()}자 · 목표 충족 · ${modelLabel()} · ${thinkingLabel()}`
-      : `본문 ${count.toLocaleString()}자 · 목표 ${target.toLocaleString()}자+보다 짧음 · ${modelLabel()} · ${thinkingLabel()}`;
+      ? `본문 ${count.toLocaleString()}자 · 목표 충족 · ${modelLabel()} · ${currentThinkingLabel()}`
+      : `본문 ${count.toLocaleString()}자 · 목표 ${target.toLocaleString()}자+보다 짧음 · ${modelLabel()} · ${currentThinkingLabel()}`;
   }
 
   function installGeneratePatch() {
@@ -880,7 +850,6 @@ ${longformDirective()}
   installControlUI();
   installModelUI();
   installPromptPatch();
-  installGeminiRequestPatch();
   installCharCounter();
   installGeneratePatch();
   updateStatus();

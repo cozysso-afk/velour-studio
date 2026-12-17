@@ -1704,6 +1704,9 @@ ${metadataDirective()}
         out.promptChars=contents.reduce((sum,c)=>sum+(Array.isArray(c?.parts)?c.parts.reduce((s,p)=>s+(typeof p?.text==='string'?p.text.length:0),0):0),0);
         out.safetySettings=(Array.isArray(body.safetySettings)?body.safetySettings:[]).map(x=>({category:String(x?.category||''),threshold:String(x?.threshold||'')}));
         const gc=body.generationConfig&&typeof body.generationConfig==='object'?body.generationConfig:{};
+        if(typeof gc.thinkingConfig?.thinkingLevel==='string'){
+          out.generationConfig.thinkingConfig={thinkingLevel:gc.thinkingConfig.thinkingLevel};
+        }
         for(const k of ['temperature','topP','topK','maxOutputTokens','candidateCount','responseMimeType']){
           if(gc[k]!==undefined && ['string','number','boolean'].includes(typeof gc[k])) out.generationConfig[k]=gc[k];
         }
@@ -1873,7 +1876,11 @@ ${metadataDirective()}
     const record={
       id,attemptId,
       attemptedEpisode:validEpisodeNumber(diag.attemptedEpisode||context.attemptedEpisode),
-      model:String(context.model||diag.model||''),
+      selectedModel:diag.selectedModel||'',
+      requestedModel:context.model||'',
+      modelVersion:String(data?.modelVersion||''),
+      model:context.model||'',
+      generationConfig:diag.generationConfig||{},
       receivedAt:new Date(responseAt).toISOString(),
       httpStatus:Number(context.httpStatus||0),
       finishReason:String(c?.finishReason||''),
@@ -1889,6 +1896,10 @@ ${metadataDirective()}
       id,attemptId,
       attemptedEpisode:record.attemptedEpisode,
       model:record.model,
+      selectedModel:record.selectedModel,
+      requestedModel:record.requestedModel,
+      modelVersion:record.modelVersion,
+      generationConfig:record.generationConfig,
       at:record.receivedAt,
       httpStatus:record.httpStatus,
       httpOk:context.httpOk===true,
@@ -1901,6 +1912,47 @@ ${metadataDirective()}
     };
     await responseVaultPut(RESPONSE_USAGE_STORE,usageRecord);
     return {id,saved:!!outputText.trim(),usage};
+  }
+
+  // Older usage rows retained the pre-rewrite URL. Don't attribute them to 3.6.
+  async function renderModelReport(){
+    const report=document.getElementById('modelReport');
+    if(!report) return;
+    try {
+      const rows=await responseVaultAll(RESPONSE_USAGE_STORE);
+      const groups=new Map();
+      let skipped=0;
+      for(const r of rows){
+        if(!r.requestedModel || !r.result){ skipped++; continue; }
+        const label=r.modelVersion || (r.requestedModel+' · 요청 기준');
+        if(!groups.has(label)) groups.set(label,{n:0,success:0,refusal:0,filter:0});
+        const g=groups.get(label);
+        g.n++;
+        if(r.result==='committed') g.success++;
+        if(r.result==='MODEL_REFUSAL') g.refusal++;
+        if(r.result==='API_FILTER') g.filter++;
+      }
+      const lines=['이 기기에 응답이 기록된 요청 기준 · 응답 버전이 없으면 요청 모델로 집계'];
+      for(const [label,g] of groups){
+        const percent=n=>(100*n/g.n).toFixed(1)+'%';
+        lines.push(label+' · '+g.n+'건\n성공 '+g.success+' ('+percent(g.success)+') · 거절 '+g.refusal+' ('+percent(g.refusal)+')\n필터 차단 '+g.filter+' · 기타 '+(g.n-g.success-g.refusal-g.filter));
+      }
+      if(!groups.size) lines.push('아직 집계할 생성 기록이 없어요.');
+      if(skipped) lines.push('이전 버전 또는 결과 미확정 '+skipped+'건 제외');
+      report.textContent=lines.join('\n\n');
+    } catch { report.textContent='생성 기록을 읽을 수 없어요.'; }
+  }
+  const modelStats=document.getElementById('modelStats');
+  modelStats?.addEventListener('toggle',()=>{ if(modelStats.open) renderModelReport(); });
+
+  async function saveUsageResult(id,result){
+    if(!id) return;
+    try {
+      const row=await responseVaultGet(RESPONSE_USAGE_STORE,id);
+      if(!row || row.result===result) return;
+      await responseVaultPut(RESPONSE_USAGE_STORE,{...row,result});
+      if(modelStats?.open) await renderModelReport();
+    } catch { console.warn('VELOUR model statistics unavailable'); }
   }
 
   function sameLocalDay(iso){
@@ -1943,10 +1995,12 @@ ${metadataDirective()}
     const d=getGenerationDiagnostic();
     const u=d.usageMetadata||{};
     let text=`이번 API · ${usageTokenLine(u)}`;
+    if(d.selectedModel && d.model) text+='\n요청 '+d.model+' · 응답 버전 '+(d.modelVersion||'미제공');
     if(d.responseVaultSaved===true) text+=' · 원문 금고 저장 ✓';
     else if(d.hasCandidate===true&&Number(d.outputChars||0)>0) text+=' · 금고 저장 확인 필요';
     const daily=await dailyUsageTotals();
     if(daily&&daily.calls){ text+=`\n오늘 누적 · ${daily.calls.toLocaleString()}회 · 입력 ${daily.promptTokenCount.toLocaleString()} · 출력 ${daily.candidatesTokenCount.toLocaleString()} · 총 ${daily.totalTokenCount.toLocaleString()} tokens`; }
+    el.style.whiteSpace='pre-line'; el.style.overflowWrap='anywhere'; el.style.minWidth='0';
     el.textContent=text;
     row.style.display='flex';
   }
@@ -1986,7 +2040,8 @@ ${metadataDirective()}
       const text=String(r.readerText||r.rawText||'');
       const preview=text.slice(0,900);
       return `<div style="border:1px solid rgba(245,196,107,.16);background:rgba(255,255,255,.025);border-radius:12px;padding:10px;margin-bottom:8px">
-        <div style="display:flex;justify-content:space-between;gap:8px"><b style="color:#fff0c4;font-size:11px">EP.${String(r.attemptedEpisode||'-').padStart(2,'0')} · ${vaultEscape(r.model||'Gemini')}</b><span style="font-size:9px;color:#9f8794">${vaultEscape(r.receivedAt?new Date(r.receivedAt).toLocaleString('ko-KR'):'')}</span></div>
+        <div style="display:flex;justify-content:space-between;gap:8px"><b style="color:#fff0c4;font-size:11px">EP.${String(r.attemptedEpisode||'-').padStart(2,'0')} · ${vaultEscape(r.modelVersion||r.requestedModel||'이전 기록 · 모델 미확인')}</b><span style="font-size:9px;color:#9f8794">${vaultEscape(r.receivedAt?new Date(r.receivedAt).toLocaleString('ko-KR'):'')}</span></div>
+        ${r.requestedModel?`<div style="overflow-wrap:anywhere;font-size:10px;margin-top:6px;line-height:1.6;color:#dfc8b7">선택 ${vaultEscape(r.selectedModel||'-')} · 요청 ${vaultEscape(r.requestedModel)}<br>응답 버전 ${vaultEscape(r.modelVersion||'미제공')}<br>생성 옵션 ${vaultEscape(JSON.stringify(r.generationConfig||{}))}</div>`:''}
         <div style="font-size:9.5px;color:#bca7b2;margin-top:5px">${vaultEscape(usageTokenLine(r.usage||{}))} · 본문 ${Number(r.outputChars||text.length).toLocaleString()}자 · finish=${vaultEscape(r.finishReason||'-')}</div>
         <div style="white-space:pre-wrap;word-break:break-word;max-height:150px;overflow:auto;background:#10070b;border-radius:8px;padding:8px;margin-top:7px;color:#dfd0d8;font:10.5px/1.6 Georgia,'Noto Serif KR',serif">${vaultEscape(preview)}${text.length>900?'…':''}</div>
         <div style="display:flex;gap:6px;margin-top:7px"><button type="button" onclick="copyVelourVaultResponse('${vaultEscape(r.id)}')" style="flex:1;border:1px solid rgba(245,196,107,.24);background:rgba(245,196,107,.07);color:#ffdf98;border-radius:8px;padding:7px;font-size:9.5px;font-weight:750">📋 본문 복사</button><button type="button" onclick="downloadVelourVaultResponse('${vaultEscape(r.id)}')" style="border:1px solid rgba(245,196,107,.16);background:transparent;color:#d6c2cc;border-radius:8px;padding:7px 9px;font-size:9.5px">⬇️ TXT</button><button type="button" onclick="deleteVelourVaultResponse('${vaultEscape(r.id)}')" style="border:1px solid rgba(255,125,145,.22);background:transparent;color:#ffb7c2;border-radius:8px;padding:7px 9px;font-size:9.5px">🗑</button></div>
@@ -2042,11 +2097,10 @@ ${metadataDirective()}
       const prompt=typeof window.buildPrompt==='function'?window.buildPrompt(!!isContinue):'';
       promptChars=typeof prompt==='string'?prompt.length:0;
     }catch(e){buildError=String(e?.message||e||'buildPrompt failed');}
-    let model='';
-    try{model=localStorage.getItem('VELOUR_MODEL')||'';}catch(e){}
+    const selectedModel=window.velourGeminiConfig().model;
     const now=Date.now();
     const diag={
-      model, promptChars, safetySettings:[], generationConfig:{}, requestBodyParsed:false,
+      selectedModel, model:'', modelVersion:'', promptChars, safetySettings:[], generationConfig:{}, requestBodyParsed:false,
       attemptId:(crypto?.randomUUID?crypto.randomUUID():`attempt-${now}-${Math.random().toString(16).slice(2)}`),
       primed:true, attemptedEpisode:Number(attemptedEpisode||0), isContinue:!!isContinue, retry:!!retry,
       buildPromptError:buildError, requestInitiated:false, responseReceived:false,
@@ -2097,7 +2151,7 @@ ${metadataDirective()}
           try{
             const data=await res.clone().json();
             const c=data?.candidates?.[0]||{};
-            const outputText=Array.isArray(c?.content?.parts)?c.content.parts.map(p=>typeof p?.text==='string'?p.text:'').join(''):'';
+            const outputText=Array.isArray(c?.content?.parts)?c.content.parts.map(p=>!p?.thought&&typeof p?.text==='string'?p.text:'').join(''):'';
             const usageMetadata=normalizeUsageMetadata(data?.usageMetadata);
             let vaultInfo={id:'',saved:false,usage:usageMetadata},vaultError='';
             try{
@@ -2116,6 +2170,7 @@ ${metadataDirective()}
               candidateSafetyRatings:normalizeSafetyRatings(c?.safetyRatings),
               hasCandidate:!!data?.candidates?.length,
               outputChars:outputText.length,
+              modelVersion:String(data?.modelVersion||''),
               usageMetadata,
               responseVaultId:vaultInfo.id||'',
               responseVaultSaved:vaultInfo.saved===true,
@@ -2189,6 +2244,11 @@ ${metadataDirective()}
   }
 
   function markGenerationOutcome(status,detail={}){
+    if(status==='committed'||status==='failed'){
+      const result=detail.kind||status;
+      const diag=mergeGenerationDiagnostic({result});
+      void saveUsageResult(diag.responseVaultId,result);
+    }
     window.__VELOUR_LAST_GENERATION_OUTCOME__=Object.assign({status,at:Date.now(),engine:'4.4.32'},detail||{});
     try{renderUsageSummary();}catch(e){}
     return window.__VELOUR_LAST_GENERATION_OUTCOME__;
@@ -2317,14 +2377,15 @@ ${metadataDirective()}
   }
 
   function modelLabelForCounter(){
-    let id='gemini-3.7-flash', thinking='high';
-    try{ id=localStorage.getItem('VELOUR_MODEL')||id; thinking=localStorage.getItem('VELOUR_V35_THINKING_LEVEL')||thinking; }catch(e){}
+    const id=window.velourGeminiConfig().model;
     const labels={
       'gemini-3.7-flash':'⚡ Gemini 3.7 Flash',
       'gemini-3.6-flash':'⚡ Gemini 3.6 Flash',
       'gemini-3.1-pro-preview':'🧠 Gemini 3.1 Pro Preview'
     };
-    return `${labels[id]||id} · ${String(thinking).toUpperCase()}`;
+    const d=getGenerationDiagnostic();
+    const level=d.generationConfig?.thinkingConfig?.thinkingLevel;
+    return (d.modelVersion||labels[d.model]||d.model||labels[id]||id)+' · '+(level?level.toUpperCase():'기본 추론');
   }
 
   function setUnconfirmedTitle(ep){
@@ -2384,6 +2445,7 @@ ${metadataDirective()}
       if(d?.requestInitiated!==true) return `Gemini HTTP 요청 전/진단 훅 이전 단계에서 실패함${d?.networkError?` (${d.networkError})`:''}`;
       return `네트워크 요청 실패${d?.networkError?` (${d.networkError})`:''}`;
     }
+    if(k==='committed') return '생성 성공';
     if(k==='API_FILTER') return likelySafetyCause(d);
     if(k==='API_ERROR') return d?.apiError?`Gemini API 오류: ${d.apiError}`:(d?.httpStatus?`Gemini API가 HTTP ${d.httpStatus}를 반환함`:'Gemini API 오류');
     if(k==='MODEL_REFUSAL') return 'HTTP 응답은 왔지만 모델이 답변 본문에서 요청을 거절함';
@@ -2399,15 +2461,17 @@ ${metadataDirective()}
   function generationDiagnosticText(){
     const d=getGenerationDiagnostic();
     const outcome=window.__VELOUR_LAST_GENERATION_OUTCOME__||{};
-    const kind=outcome.kind||outcome.status||'UNKNOWN';
+    const kind=outcome.kind||outcome.status||d.result||'UNKNOWN';
     const ep=validEpisodeNumber(outcome.attemptedEpisode)||validEpisodeNumber(d.attemptedEpisode)||pendingRetryEpisode()||Math.max(1,confirmedEpisode()+1);
     const connection=[d.connectionEffectiveType?`effectiveType=${d.connectionEffectiveType}`:'',d.connectionType?`type=${d.connectionType}`:'',d.downlink!=null?`downlink=${d.downlink}Mbps`:'',d.rtt!=null?`rtt=${d.rtt}ms`:'',d.saveData===true?'saveData=true':''].filter(Boolean).join(' · ');
     const lines=[
       'VELOUR GENERATION DIAGNOSTIC',
-      `ENGINE: V4.4.32`,
+      'ENGINE: V4.4.38 · DIAGNOSTICS 2',
       `RESULT: ${kind}`,
       `EP: ${ep}`,
-      `MODEL: ${d.model||localStorage.getItem('VELOUR_MODEL')||'unknown'}`,
+      `SELECTED MODEL: ${d.selectedModel||'-'}`,
+      `REQUEST MODEL: ${d.selectedModel&&d.requestInitiated?d.model||'-':'-'}`,
+      `RESPONSE MODEL (modelVersion): ${d.modelVersion||'미제공'}`,
       `Request primed: ${d.primed===true?'yes':'no'}`,
       `Request initiated: ${d.requestInitiated===true?'yes':d.requestInitiated===false?'no':'-'}`,
       `HTTP response received: ${d.responseReceived===true?'yes':d.responseReceived===false?'no':'-'}`,
@@ -2446,7 +2510,9 @@ ${metadataDirective()}
       'Privacy: API key와 전체 프롬프트/소설 본문은 이 진단 텍스트에 포함하지 않음. 수신된 후보 본문은 기기 내부 IndexedDB 응답 금고에 별도 보관될 수 있음.',
       'Billing note: Token usage는 Gemini usageMetadata 원문 값이며 실제 원화 청구액은 AI Studio Billing을 기준으로 확인.'
     ];
-    return lines.join('\n');
+    const report=lines.join('\n');
+    const key=localStorage.getItem('VELOUR_API_KEY');
+    return key ? report.split(key).join('[redacted]') : report;
   }
 
   function ensureGenerationDiagnosticModal(){
@@ -2491,7 +2557,7 @@ ${metadataDirective()}
       const novel=document.getElementById('novelText');
       if(novel) novel.insertAdjacentElement('afterend',row); else panel.appendChild(row);
     }
-    const show=['API_FILTER','API_ERROR','NETWORK_ERROR','MODEL_REFUSAL','EMPTY_RESPONSE','GENERATION_ERROR'].includes(String(kind||''));
+    const show=Boolean(kind||getGenerationDiagnostic().requestInitiated);
     row.style.display=show?'flex':'none';
     if(show) row.innerHTML='<button type="button" style="flex:1;min-width:130px;border:1px solid rgba(245,196,107,.28);background:rgba(245,196,107,.09);color:#ffebaa;border-radius:11px;padding:9px 11px;font-size:11px;font-weight:700" onclick="showVelourGenerationDiagnostic()">🔎 생성 진단 보기</button><button type="button" style="flex:1;min-width:130px;border:1px solid rgba(245,196,107,.18);background:rgba(255,255,255,.035);color:#e7d7df;border-radius:11px;padding:9px 11px;font-size:11px;font-weight:700" onclick="copyVelourGenerationDiagnostic()">📋 진단 복사</button>';
     renderUsageSummary();

@@ -447,7 +447,7 @@
             <button style="background:none; border:none; color:#bbb; font-size:22px; cursor:pointer;" onclick="closeSettings()">×</button>
         </div>
         <p style="font-size:11.5px; color:var(--text-sub); margin:0 0 14px 0; line-height:1.45;">
-            Google AI Studio 무료 API Key를 입력하세요. 브라우저에 안전하게 보관됩니다.
+            API 키와 모델은 이 브라우저에 저장됩니다. 모델만 바꿀 때는 기존 키를 그대로 사용해요.
         </p>
         <div class="form-row">
             <label>Google Gemini API Key</label>
@@ -456,7 +456,7 @@
         <div class="form-row">
             <label>호출 모델</label>
             <select id="modelSelect">
-                <option value="gemini-3.6-flash">gemini-3.6-flash (무제한 안정 생성 · 공식 최신 모델)</option>
+                <option value="" disabled>모델 목록 준비 중</option>
             </select>
         </div>
         <button class="btn-gold" style="padding:12px; margin-top:8px;" onclick="saveSettings()">설정 저장</button>
@@ -480,21 +480,7 @@
 
     function togglePill(el) { el.classList.toggle('active'); }
 
-    function openSettings() {
-        document.getElementById('apiKeyInput').value = localStorage.getItem('VELOUR_API_KEY') || '';
-        document.getElementById('modelSelect').value = 'gemini-3.6-flash';
-        document.getElementById('settingsModal').classList.add('show');
-    }
     function closeSettings() { document.getElementById('settingsModal').classList.remove('show'); }
-
-    function saveSettings() {
-        const key = document.getElementById('apiKeyInput').value.trim();
-        if (!key) return alert('API Key를 입력해주세요.');
-        localStorage.setItem('VELOUR_API_KEY', key);
-        localStorage.setItem('VELOUR_MODEL', 'gemini-3.6-flash');
-        closeSettings();
-        alert('✨ API 설정이 저장되었습니다.');
-    }
 
     function buildPrompt(isContinue = false) {
         const genre = document.getElementById('selectGenre').value;
@@ -529,7 +515,7 @@
 
     async function generateStory(isContinue = false) {
         const apiKey = localStorage.getItem('VELOUR_API_KEY');
-        const model = 'gemini-3.6-flash';
+        const { model, generationConfig } = window.velourGeminiConfig();
 
         if (!apiKey) {
             alert('상단 [⚙️ API 설정]에서 Gemini API 키를 먼저 입력해 주세요.');
@@ -559,7 +545,7 @@
         resultTitle.innerText = `EPISODE ${String(episodeCount).padStart(2, '0')}`;
         novelText.innerText = "인물들의 감정선과 미묘한 숨결을 엮어내는 중입니다...";
 
-        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 
         const payload = {
             contents: [{ parts: [{ text: promptText }] }],
@@ -569,16 +555,13 @@
                 { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
                 { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" }
             ],
-            generationConfig: {
-                temperature: 0.92,
-                topP: 0.95
-            }
+            generationConfig
         };
 
         try {
             const res = await fetch(endpoint, {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
+                headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
                 body: JSON.stringify(payload)
             });
 
@@ -587,12 +570,12 @@
             if (data.error) {
                 novelText.innerText = `[API 오류]\n${data.error.message}`;
             } else if (data.candidates && data.candidates[0].content) {
-                const generated = data.candidates[0].content.parts[0].text;
+                const generated = (data.candidates[0].content.parts || []).filter(p => !p.thought).map(p => p.text || '').join('');
                 novelText.innerText = generated;
                 storyHistory += (storyHistory ? "\n\n" : "") + generated;
                 btnNext.style.display = 'flex';
             } else {
-                novelText.innerText = "응답이 생성되지 않았습니다. (안전 정책 필터에 의해 거절되었거나 입력 설정을 점검해 주세요.)";
+                novelText.innerText = "응답이 생성되지 않았습니다. 생성 진단을 확인해 주세요.";
             }
         } catch (err) {
             novelText.innerText = `[통신 오류]\n${err.message}`;
@@ -1135,8 +1118,8 @@
 })();
 </script>
 
-<script src="./velour-v3.5.js?v=3502"></script>
-<script src="./velour-v4.4.38.js?v=443708"></script>
+<script src="./velour-v3.5.js?v=3503"></script>
+<script src="./velour-v4.4.38.js?v=443709"></script>
 <script src="./velour-v4.4.38-vault-accept-hotfix.js?v=32"></script>
 <script src="./velour-v4.4.38-ui-hierarchy-v2.js?v=5"></script>
 <script src="./velour-v4.4.38-state-isolation-hotfix.js?v=1"></script>
